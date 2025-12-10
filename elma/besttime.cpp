@@ -1,0 +1,246 @@
+#include "besttime.h"
+#include "abc8.h"
+#include "menukep.h"
+#include "state.h"
+#include "topol.h"
+#include "valaszt2.h"
+#include "w_k.h"
+#include "w_v.h"
+#include "all.h"
+
+// Format time as 00:00:00 (or 00:00:00:00 if hours are allowed)
+void centiseconds_to_string(int time, char* text, bool display_hours) {
+    if (time < 0) {
+        internal_error("centiseconds_to_string time < 0!");
+    }
+    int centiseconds = int(time % 100);
+    time /= 100;
+    int seconds = int(time % 60);
+    time /= 60;
+    int minutes = int(time % 60);
+    time /= 60;
+    int hours = 0;
+    if (time) {
+        if (display_hours) {
+            hours = time;
+        } else {
+            // Cap to 59:59:99
+            centiseconds = 99;
+            seconds = 59;
+            minutes = 59;
+        }
+    }
+    text[0] = 0;
+    char tmp[32];
+    // hours:
+    if (hours) {
+        itoa(hours, tmp, 10);
+        if (!tmp[1]) {
+            strcat(text, "0");
+        }
+        strcat(text, tmp);
+        strcat(text, ":");
+    }
+    // minutes:
+    itoa(minutes, tmp, 10);
+    if (!tmp[1]) {
+        strcat(text, "0");
+    }
+    strcat(text, tmp);
+    strcat(text, ":");
+    // seconds:
+    itoa(seconds, tmp, 10);
+    if (!tmp[1]) {
+        strcat(text, "0");
+    }
+    strcat(text, tmp);
+    strcat(text, ":");
+    // centiseconds:
+    itoa(centiseconds, tmp, 10);
+    if (!tmp[1]) {
+        strcat(text, "0");
+    }
+    strcat(text, tmp);
+}
+
+// Render the best times list (both internal and external)
+// Some examples:
+// PlayerAName               00:14:00 (Single)
+// PlayerAName  PlayerBName  00:14:00 (Multi)
+// LongPlayerAName LongPlaye 00:14:00 (truncated)
+static void render_topten(topten* ptopten, const char* header, bool single) {
+    if (ptopten->timecount == 0) {
+        return;
+    }
+    menu men = menu();
+    men.add_line_centered(header, SCREEN_WIDTH / 2, 37);
+    int player_x;
+    int time_x;
+    if (single) {
+        player_x = 120;
+        time_x = 360;
+    } else {
+        player_x = 80;
+        time_x = 400;
+    }
+    for (int i = 0; i < ptopten->timecount; i++) {
+        char tmp[50];
+        strcpy(tmp, ptopten->names1[i]);
+        if (!single) {
+            strcat(tmp, "  ");
+            strcat(tmp, ptopten->names2[i]);
+        }
+        // Truncate the player names so it doesn't overlap with the times
+        while (Pmenuabc->len(tmp) > time_x - player_x - 4) {
+            tmp[strlen(tmp) - 1] = 0;
+        }
+        men.add_line(tmp, player_x, 110 + 34 * i);
+        char tmp2[30];
+        centiseconds_to_string(ptopten->times[i], tmp2, 0);
+        men.add_line(tmp2, time_x, 110 + 34 * i);
+    }
+    empty_keypress_buffer();
+    while (true) {
+        if (keypress_in_buffer()) {
+            int c = get_keypress();
+            if (c == KEY_ESC || c == KEY_ENTER) {
+                break;
+            }
+        }
+        men.render();
+    }
+}
+
+// Render the internal best times list
+void menu_internal_topten(int level, bool single) {
+    // Level name
+    char header[100];
+    itoa(level + 1, header, 10);
+    strcat(header, ": ");
+    strcat(header, get_internal_levelname(level));
+
+    // Render
+    topten* ptopten = &State->toptens[level].single;
+    if (!single) {
+        ptopten = &State->toptens[level].multi;
+    }
+    render_topten(ptopten, header, single);
+}
+
+// Render the external best times list
+void menu_external_topten(topol* ptop, bool single) {
+    if (single) {
+        render_topten(&ptop->toptens.single, ptop->levelname, single);
+    } else {
+        render_topten(&ptop->toptens.multi, ptop->levelname, single);
+    }
+}
+
+// Main Menu Best Times
+// Show a list of unlocked internals so that can you view the best times
+static void menu_besttimes_choose_level(bool single) {
+    // Find the last level anyone has unlocked
+    int level_count = 0;
+    for (int i = 0; i < State->playercount; i++) {
+        if (State->players[i].levels_completed > level_count) {
+            level_count = int(State->players[i].levels_completed);
+        }
+    }
+    level_count++;
+    // Disallow "More Levels"
+    if (level_count >= TotalLevelCount) {
+        level_count = TotalLevelCount - 1;
+    }
+
+    // Make the menu options
+    navigator nav;
+    nav.selected_index = 0;
+    nav.max_visible_entries = NAVIGATOR_DEFAULT_VISIBLE_ENTRIES;
+    nav.x1 = 61;
+    nav.x2 = 380;
+    nav.y1 = NAVIGATOR_DEFAULT_Y1;
+    nav.dy = NAVIGATOR_DEFAULT_DY;
+    nav.enable_esc = true;
+
+    if (single) {
+        strcpy(nav.title, "Single Player Best Times");
+    } else {
+        strcpy(nav.title, "Multi Player Best Times");
+    }
+    // Draw "1 Warm Up         bestplayer"
+    for (int i = 0; i < level_count; i++) {
+        topten* ptopten = &State->toptens[i].single;
+        if (!single) {
+            ptopten = &State->toptens[i].multi;
+        }
+
+        // Check if anyone has completed the level
+        bool has_time = true;
+        if (ptopten->timecount == 0) {
+            has_time = false;
+        }
+
+        // Write one or two player names
+        char tmp[50];
+        strcpy(tmp, ptopten->names1[0]);
+        if (!single) {
+            strcat(tmp, "  ");
+            strcat(tmp, ptopten->names2[0]);
+        }
+
+        // "1 Warm Up "
+        itoa(i + 1, NavigatorEntries[i], 10);
+        strcat(NavigatorEntries[i], " ");
+        // Level name:
+        strcat(NavigatorEntries[i], get_internal_levelname(i));
+        strcat(NavigatorEntries[i], " ");
+        // Pad with spaces to a length of 184
+        while (Pmenuabc->len(NavigatorEntries[i]) < 184) {
+            strcat(NavigatorEntries[i], " ");
+        }
+        // Best player, if exists
+        if (has_time) {
+            strcpy(NavigatorEntries2[i], tmp);
+        } else {
+            strcpy(NavigatorEntries2[i], "-");
+        }
+    }
+    nav.setup(level_count, 1);
+    while (true) {
+        int choice = nav.navigate();
+        if (choice < 0) {
+            return;
+        }
+        menu_internal_topten(choice, single);
+    }
+}
+
+// Best Times from the main menu selection
+void menu_besttimes_choose_single_or_multi() {
+    navigator nav;
+    if (State->single) {
+        nav.selected_index = 0;
+    } else {
+        nav.selected_index = 1;
+    }
+    nav.max_visible_entries = 6;
+    nav.x1 = 170;
+    nav.y1 = 190;
+    nav.dy = 50;
+    nav.enable_esc = true;
+    strcpy(nav.title, "Best Times");
+    strcpy(NavigatorEntries[0], "Single Player Times");
+    strcpy(NavigatorEntries[1], "Multi Player Times");
+    nav.setup(2, 0);
+    while (true) {
+        int choice = nav.navigate();
+        if (choice < 0) {
+            return;
+        }
+        if (choice == 0) {
+            menu_besttimes_choose_level(true);
+        } else {
+            menu_besttimes_choose_level(false);
+        }
+    }
+}
